@@ -16,11 +16,12 @@ TICKER_FILE = "tickers.txt"
 MA_PERIOD = 55
 RSI_PERIOD = 14
 SMA_21_PERIOD = 21
+EMA_200_PERIOD = 200
 MAX_CANDLES_AGO = 10  # Look back up to 10 candles for breakout signals
 
 # Mapping display timeframes to yfinance interval & period parameters
 TIMEFRAME_CONFIG = {
-    "1 Day": {"interval": "1d", "period": "200d", "unit": "Days"},
+    "1 Day": {"interval": "1d", "period": "1y", "unit": "Days"},
     "4 Hours": {"interval": "1h", "period": "60d", "unit": "4H Bars (Est.)"},
     "1 Hour": {"interval": "1h", "period": "60d", "unit": "Hours"},
     "15 Mins": {"interval": "15m", "period": "30d", "unit": "15m Bars"},
@@ -136,13 +137,21 @@ def run_screener(ticker_list, timeframe_label):
                 if ticker not in data.columns.levels[0]:
                     continue
                 df = data[ticker].dropna()
-                df_d = data_daily[ticker].dropna() if ticker in data_daily.columns.levels[0] else pd.DataFrame()
+                df_d = (
+                    data_daily[ticker].dropna()
+                    if ticker in data_daily.columns.levels[0]
+                    else pd.DataFrame()
+                )
 
             # Resample main DF to 4H if selected
             if timeframe_label == "4 Hours":
                 df = resample_4h(df)
 
-            min_required = max(MA_PERIOD, SMA_21_PERIOD, 26 + 9) + MAX_CANDLES_AGO + 2
+            min_required = (
+                max(MA_PERIOD, SMA_21_PERIOD, EMA_200_PERIOD, 26 + 9)
+                + MAX_CANDLES_AGO
+                + 2
+            )
             if len(df) < min_required or df_d.empty:
                 continue
 
@@ -170,15 +179,24 @@ def run_screener(ticker_list, timeframe_label):
             df["MA_Low"] = df["Low"].rolling(window=MA_PERIOD).mean()
             df["RSI"] = calculate_rsi(df["Close"], RSI_PERIOD)
 
-            # SMA 21 Calculation
+            # SMA 21 & EMA 200 Calculations
             df["SMA21"] = df["Close"].rolling(window=SMA_21_PERIOD).mean()
+            df["EMA200"] = (
+                df["Close"].ewm(span=EMA_200_PERIOD, adjust=False).mean()
+            )
 
             # MACD (12, 26, 9)
-            df["MACD"], df["MACD_Signal"], df["MACD_Hist"] = calculate_macd(df["Close"])
+            df["MACD"], df["MACD_Signal"], df["MACD_Hist"] = calculate_macd(
+                df["Close"]
+            )
 
             # Detect MACD and Price vs SMA 21 Crosses
-            macd_cross_status, macd_cross_ago = find_latest_cross(df["MACD"], df["MACD_Signal"])
-            sma21_status, sma21_cross_ago = find_latest_cross(df["Close"], df["SMA21"])
+            macd_cross_status, macd_cross_ago = find_latest_cross(
+                df["MACD"], df["MACD_Signal"]
+            )
+            sma21_status, sma21_cross_ago = find_latest_cross(
+                df["Close"], df["SMA21"]
+            )
 
             last_rsi = (
                 round(df["RSI"].iloc[-1], 2)
@@ -186,7 +204,7 @@ def run_screener(ticker_list, timeframe_label):
                 else np.nan
             )
 
-            # Signal evaluation for MA55 Channel Breakouts / Touches
+            # Signal evaluation for MA55 Channel Breakouts / Touches with EMA 200 filter
             for i in range(1, MAX_CANDLES_AGO + 2):
                 curr = df.iloc[-i]
                 prev = df.iloc[-i - 1]
@@ -197,28 +215,38 @@ def run_screener(ticker_list, timeframe_label):
                     curr["Low"],
                 )
                 c_ma_h, c_ma_l = curr["MA_High"], curr["MA_Low"]
+                c_ema200 = curr["EMA200"]
                 p_close, p_ma_h, p_ma_l = (
                     prev["Close"],
                     prev["MA_High"],
                     prev["MA_Low"],
                 )
 
-                if pd.isna(c_ma_h) or pd.isna(c_ma_l):
+                if (
+                    pd.isna(c_ma_h)
+                    or pd.isna(c_ma_l)
+                    or pd.isna(c_ema200)
+                ):
                     continue
 
+                bull_ema_ok = (c_close > c_ema200) and (c_ma_h > c_ema200)
+                bear_ema_ok = (c_close < c_ema200) and (c_ma_l < c_ema200)
+
                 status = None
-                if p_close <= p_ma_h and c_close > c_ma_h:
+                if p_close <= p_ma_h and c_close > c_ma_h and bull_ema_ok:
                     status = "Bull"
-                elif p_close >= p_ma_l and c_close < c_ma_l:
+                elif p_close >= p_ma_l and c_close < c_ma_l and bear_ema_ok:
                     status = "Bear"
                 elif (
-                    (p_close > p_ma_h)
+                    bull_ema_ok
+                    and (p_close > p_ma_h)
                     and (c_low <= c_ma_h <= c_high)
                     and (c_close > c_ma_h)
                 ):
                     status = "Touch Bull"
                 elif (
-                    (p_close < p_ma_l)
+                    bear_ema_ok
+                    and (p_close < p_ma_l)
                     and (c_low <= c_ma_l <= c_high)
                     and (c_close < c_ma_l)
                 ):
@@ -237,6 +265,7 @@ def run_screener(ticker_list, timeframe_label):
                         "Last Price": round(c_close, decimals),
                         "MA High": round(c_ma_h, decimals),
                         "MA Low": round(c_ma_l, decimals),
+                        "EMA 200": round(c_ema200, decimals),
                         "RSI (14)": last_rsi,
                         "MACD Signal": macd_cross_status,
                         "MACD Cross Ago": macd_cross_ago,
@@ -309,7 +338,7 @@ def apply_table_styles(df, oversold_val, overbought_val):
 
 st.title("📊 US shares Screener")
 st.caption(
-    "Dynamic automated market screening for trading signals, MACD crossovers, SMA 21 breakouts, and Monday H/L Breakouts."
+    "Dynamic automated market screening for EMA 200-filtered trading signals, MACD crossovers, SMA 21 breakouts, and Monday H/L Breakouts."
 )
 
 tickers = load_tickers(TICKER_FILE)
@@ -326,6 +355,7 @@ with st.sidebar:
 
     st.write(f"📁 Loaded Tickers: **{len(tickers)}**")
     st.write(f"📈 MA Channel: **{MA_PERIOD} Period ({selected_tf})**")
+    st.write(f"🧭 Trend Filter: **EMA {EMA_200_PERIOD} ({selected_tf})**")
     st.write(f"📊 SMA Trend: **21 Period ({selected_tf})**")
 
     st.markdown("---")
@@ -391,6 +421,7 @@ if not df_results.empty:
         "Last Price": st.column_config.NumberColumn("Last Price", format=price_format),
         "MA High": st.column_config.NumberColumn("MA High", format=price_format),
         "MA Low": st.column_config.NumberColumn("MA Low", format=price_format),
+        "EMA 200": st.column_config.NumberColumn("EMA 200", format=price_format),
         "RSI (14)": st.column_config.NumberColumn("RSI (14)", format="%.2f"),
         "MACD Signal": st.column_config.TextColumn("MACD Cross"),
         "MACD Cross Ago": st.column_config.NumberColumn(f"MACD Ago ({time_unit})"),
