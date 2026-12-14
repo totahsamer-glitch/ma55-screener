@@ -15,7 +15,7 @@ st.set_page_config(
 TICKER_FILE = "tickers.txt"
 MA_PERIOD = 55
 RSI_PERIOD = 14
-SMA_21_PERIOD = 21
+MAC_21_PERIOD = 21
 EMA_200_PERIOD = 200
 MAX_CANDLES_AGO = 10  # Look back up to 10 candles for breakout signals
 
@@ -148,7 +148,7 @@ def run_screener(ticker_list, timeframe_label):
                 df = resample_4h(df)
 
             min_required = (
-                max(MA_PERIOD, SMA_21_PERIOD, EMA_200_PERIOD, 26 + 9)
+                max(MA_PERIOD, MAC_21_PERIOD, EMA_200_PERIOD, 26 + 9)
                 + MAX_CANDLES_AGO
                 + 2
             )
@@ -179,8 +179,9 @@ def run_screener(ticker_list, timeframe_label):
             df["MA_Low"] = df["Low"].rolling(window=MA_PERIOD).mean()
             df["RSI"] = calculate_rsi(df["Close"], RSI_PERIOD)
 
-            # SMA 21 & EMA 200 Calculations
-            df["SMA21"] = df["Close"].rolling(window=SMA_21_PERIOD).mean()
+            # MAC 21 (Moving Average Channel) & EMA 200 Calculations
+            df["MAC21_High"] = df["High"].rolling(window=MAC_21_PERIOD).mean()
+            df["MAC21_Low"] = df["Low"].rolling(window=MAC_21_PERIOD).mean()
             df["EMA200"] = (
                 df["Close"].ewm(span=EMA_200_PERIOD, adjust=False).mean()
             )
@@ -190,12 +191,12 @@ def run_screener(ticker_list, timeframe_label):
                 df["Close"]
             )
 
-            # Detect MACD and Price vs SMA 21 Crosses
+            # Detect MACD and Price vs MAC 21 Crosses
             macd_cross_status, macd_cross_ago = find_latest_cross(
                 df["MACD"], df["MACD_Signal"]
             )
-            sma21_status, sma21_cross_ago = find_latest_cross(
-                df["Close"], df["SMA21"]
+            mac21_status, mac21_cross_ago = find_latest_cross(
+                df["Close"], df["MAC21_High"]
             )
 
             last_rsi = (
@@ -256,7 +257,8 @@ def run_screener(ticker_list, timeframe_label):
                     # Dynamic rounding precision based on price magnitude
                     decimals = 4 if c_close < 1.0 else 2
 
-                    c_sma21 = curr["SMA21"]
+                    c_mac21_h = curr["MAC21_High"]
+                    c_mac21_l = curr["MAC21_Low"]
 
                     results.append({
                         "Ticker": ticker,
@@ -269,9 +271,10 @@ def run_screener(ticker_list, timeframe_label):
                         "RSI (14)": last_rsi,
                         "MACD Signal": macd_cross_status,
                         "MACD Cross Ago": macd_cross_ago,
-                        "SMA 21": round(c_sma21, decimals) if not pd.isna(c_sma21) else np.nan,
-                        "SMA 21 Cross": sma21_status,
-                        "SMA 21 Cross Ago": sma21_cross_ago,
+                        "MAC 21 High": round(c_mac21_h, decimals) if not pd.isna(c_mac21_h) else np.nan,
+                        "MAC 21 Low": round(c_mac21_l, decimals) if not pd.isna(c_mac21_l) else np.nan,
+                        "MAC 21 Cross": mac21_status,
+                        "MAC 21 Cross Ago": mac21_cross_ago,
                         "Monday High": round(monday_high, decimals) if not pd.isna(monday_high) else np.nan,
                         "Monday Low": round(monday_low, decimals) if not pd.isna(monday_low) else np.nan,
                     })
@@ -323,7 +326,7 @@ def style_monday_hl(df):
 
 def apply_table_styles(df, oversold_val, overbought_val):
     return (
-        df.style.map(style_status, subset=["Status", "MACD Signal", "SMA 21 Cross"])
+        df.style.map(style_status, subset=["Status", "MACD Signal", "MAC 21 Cross"])
         .map(
             style_rsi,
             subset=["RSI (14)"],
@@ -338,7 +341,7 @@ def apply_table_styles(df, oversold_val, overbought_val):
 
 st.title("📊 US shares Screener")
 st.caption(
-    "Dynamic automated market screening for EMA 200-filtered trading signals, MACD crossovers, SMA 21 breakouts, and Monday H/L Breakouts."
+    "Dynamic automated market screening for EMA 200-filtered trading signals, MACD crossovers, MAC 21 breakouts, and Monday H/L Breakouts."
 )
 
 tickers = load_tickers(TICKER_FILE)
@@ -356,7 +359,7 @@ with st.sidebar:
     st.write(f"📁 Loaded Tickers: **{len(tickers)}**")
     st.write(f"📈 MA Channel: **{MA_PERIOD} Period ({selected_tf})**")
     st.write(f"🧭 Trend Filter: **EMA {EMA_200_PERIOD} ({selected_tf})**")
-    st.write(f"📊 SMA Trend: **21 Period ({selected_tf})**")
+    st.write(f"📊 MAC Trend: **{MAC_21_PERIOD} Period ({selected_tf})**")
 
     st.markdown("---")
     st.subheader("RSI Thresholds")
@@ -425,9 +428,10 @@ if not df_results.empty:
         "RSI (14)": st.column_config.NumberColumn("RSI (14)", format="%.2f"),
         "MACD Signal": st.column_config.TextColumn("MACD Cross"),
         "MACD Cross Ago": st.column_config.NumberColumn(f"MACD Ago ({time_unit})"),
-        "SMA 21": st.column_config.NumberColumn("SMA 21", format=price_format),
-        "SMA 21 Cross": st.column_config.TextColumn("SMA 21 Cross"),
-        "SMA 21 Cross Ago": st.column_config.NumberColumn(f"SMA 21 Ago ({time_unit})"),
+        "MAC 21 High": st.column_config.NumberColumn("MAC 21 High", format=price_format),
+        "MAC 21 Low": st.column_config.NumberColumn("MAC 21 Low", format=price_format),
+        "MAC 21 Cross": st.column_config.TextColumn("MAC 21 Cross"),
+        "MAC 21 Cross Ago": st.column_config.NumberColumn(f"MAC 21 Ago ({time_unit})"),
         "Monday High": st.column_config.NumberColumn("Monday High", format=price_format),
         "Monday Low": st.column_config.NumberColumn("Monday Low", format=price_format),
     }
