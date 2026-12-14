@@ -90,6 +90,53 @@ def find_latest_cross(fast_series, slow_series):
     return cross_type, candles_ago
 
 
+def calculate_mac21_status_and_count(df):
+    """
+    Evaluates the latest candle's close against MAC21_High and MAC21_Low:
+    - Inside MAC (MAC21_Low <= Close <= MAC21_High) -> count = 0
+    - Above MAC21_High -> candles since most recent bullish breakout above MAC21_High
+    - Below MAC21_Low -> candles since most recent bearish breakout below MAC21_Low
+    """
+    close = df["Close"]
+    mac_h = df["MAC21_High"]
+    mac_l = df["MAC21_Low"]
+
+    last_idx = len(df) - 1
+    last_close = close.iloc[last_idx]
+    last_h = mac_h.iloc[last_idx]
+    last_l = mac_l.iloc[last_idx]
+
+    if pd.isna(last_close) or pd.isna(last_h) or pd.isna(last_l):
+        return "None", None
+
+    # Inside the MAC channel
+    if last_l <= last_close <= last_h:
+        return "Inside MAC", 0
+
+    # Above MAC High (Bull)
+    if last_close > last_h:
+        bull_breakouts = (
+            (close.shift(1) <= mac_h.shift(1))
+            & (close > mac_h)
+            & mac_h.shift(1).notna()
+        )
+        breakout_indices = np.where(bull_breakouts)[0]
+        if len(breakout_indices) == 0:
+            return "Bull Cross", None
+        return "Bull Cross", int(last_idx - breakout_indices[-1])
+
+    # Below MAC Low (Bear)
+    bear_breakouts = (
+        (close.shift(1) >= mac_l.shift(1))
+        & (close < mac_l)
+        & mac_l.shift(1).notna()
+    )
+    breakout_indices = np.where(bear_breakouts)[0]
+    if len(breakout_indices) == 0:
+        return "Bear Cross", None
+    return "Bear Cross", int(last_idx - breakout_indices[-1])
+
+
 def resample_4h(df):
     """Resample 1-hour data into 4-hour candles for accurate 4H MA calculation."""
     resampled = (
@@ -191,13 +238,11 @@ def run_screener(ticker_list, timeframe_label):
                 df["Close"]
             )
 
-            # Detect MACD and Price vs MAC 21 Crosses
+            # Detect MACD Crosses and MAC 21 Position / Breakout Candle Count
             macd_cross_status, macd_cross_ago = find_latest_cross(
                 df["MACD"], df["MACD_Signal"]
             )
-            mac21_status, mac21_cross_ago = find_latest_cross(
-                df["Close"], df["MAC21_High"]
-            )
+            mac21_status, mac21_cross_ago = calculate_mac21_status_and_count(df)
 
             last_rsi = (
                 round(df["RSI"].iloc[-1], 2)
