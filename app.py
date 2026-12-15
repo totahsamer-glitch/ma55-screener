@@ -559,4 +559,100 @@ with st.spinner(f"Screening {len(tickers)} symbols on {selected_tf} timeframe...
 time_unit = TIMEFRAME_CONFIG[selected_tf]["unit"]
 
 if not df_results.empty:
-    priority_map = {"Bull": 0,
+    priority_map = {"Bull": 0, "Bear": 1, "Touch Bull": 2, "Touch Bear": 3}
+    df_results["Priority"] = df_results["Status"].map(priority_map)
+    df_results = df_results.sort_values(
+        ["Priority", "Candles Ago"]
+    ).drop(columns="Priority")
+
+    oversold_count = len(df_results[df_results["RSI (14)"] <= rsi_oversold])
+    overbought_count = len(df_results[df_results["RSI (14)"] >= rsi_overbought])
+
+    col1, col2, col3, col4, col5 = st.columns(5)
+    col1.metric("Total Signals", len(df_results))
+    col2.metric("Bull Breakouts", len(df_results[df_results["Status"] == "Bull"]))
+    col3.metric("Bear Breakouts", len(df_results[df_results["Status"] == "Bear"]))
+    col4.metric(f"Oversold (≤ {rsi_oversold})", oversold_count)
+    col5.metric(f"Overbought (≥ {rsi_overbought})", overbought_count)
+
+    st.markdown("---")
+
+    # Split output into Active (<= 3 candles ago) vs Earlier (> 3 candles ago)
+    df_recent = df_results[df_results["Candles Ago"] <= 3]
+    df_older = df_results[df_results["Candles Ago"] > 3]
+
+    # Dynamically determine formatting string per column based on price thresholds across the whole result set
+    is_penny = (df_results["Last Price"] < 1.0).any() if "Last Price" in df_results.columns else False
+    price_format = "$%.4f" if is_penny else "$%.2f"
+
+    display_columns = [
+        "Ticker",
+        "Status",
+        "Candles Ago",
+        "Last Price",
+        "MA High",
+        "MA Low",
+        "EMA 200",
+        "Ichimoku Cloud",
+        "RSI (14)",
+        "MACD Signal",
+        "MACD Cross Ago",
+        "MAC 21 High",
+        "MAC 21 Low",
+        "MAC 21 Cross",
+        "MAC 21 Cross Ago",
+        "Monday High",
+        "Monday Low",
+    ]
+
+    column_formatting = {
+        "Ticker": st.column_config.TextColumn("Ticker"),
+        "Status": st.column_config.TextColumn("Signal Type"),
+        "Candles Ago": st.column_config.NumberColumn(f"Candles Ago ({time_unit})"),
+        "Last Price": st.column_config.NumberColumn("Last Price", format=price_format),
+        "MA High": st.column_config.NumberColumn("MA High", format=price_format),
+        "MA Low": st.column_config.NumberColumn("MA Low", format=price_format),
+        "EMA 200": st.column_config.NumberColumn("EMA 200", format=price_format),
+        "Ichimoku Cloud": st.column_config.TextColumn("Ichimoku Cloud"),
+        "RSI (14)": st.column_config.NumberColumn("RSI (14)", format="%.2f"),
+        "MACD Signal": st.column_config.TextColumn("MACD Cross"),
+        "MACD Cross Ago": st.column_config.NumberColumn(f"MACD Ago ({time_unit})"),
+        "MAC 21 High": st.column_config.NumberColumn("MAC 21 High", format=price_format),
+        "MAC 21 Low": st.column_config.NumberColumn("MAC 21 Low", format=price_format),
+        "MAC 21 Cross": st.column_config.TextColumn("MAC 21 Cross"),
+        "MAC 21 Cross Ago": st.column_config.NumberColumn(f"MAC 21 Ago ({time_unit})"),
+        "Monday High": st.column_config.NumberColumn("Monday High", format=price_format),
+        "Monday Low": st.column_config.NumberColumn("Monday Low", format=price_format),
+    }
+
+    st.subheader(f"🔥 Active Signals (Last 3 {time_unit})")
+    if not df_recent.empty:
+        styled_recent = apply_table_styles(
+            df_recent[display_columns], rsi_oversold, rsi_overbought
+        )
+        st.dataframe(
+            styled_recent,
+            use_container_width=True,
+            hide_index=True,
+            column_config=column_formatting,
+        )
+    else:
+        st.info(f"No active signals detected in the last 3 {time_unit.lower()}.")
+
+    st.markdown("---")
+
+    st.subheader(f"📋 Earlier Signals (> 3 {time_unit})")
+    if not df_older.empty:
+        styled_older = apply_table_styles(
+            df_older[display_columns], rsi_oversold, rsi_overbought
+        )
+        st.dataframe(
+            styled_older,
+            use_container_width=True,
+            hide_index=True,
+            column_config=column_formatting,
+        )
+    else:
+        st.caption("No older signals present in current dataset.")
+else:
+    st.info(f"No signals detected across {len(tickers)} symbols on the {selected_tf} timeframe.")
