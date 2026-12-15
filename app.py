@@ -322,9 +322,7 @@ def run_screener(ticker_list, timeframe_label):
 
             # Ichimoku Cloud (Lead Span A & Lead Span B)
             df["Span_A"], df["Span_B"] = calculate_ichimoku_cloud(df)
-            ichi_status, ichi_candles_ago, ichi_display = (
-                calculate_ichimoku_status_and_count(df)
-            )
+            _, _, ichi_display = calculate_ichimoku_status_and_count(df)
 
             # MACD (12, 26, 9)
             df["MACD"], df["MACD_Signal"], df["MACD_Hist"] = calculate_macd(
@@ -407,8 +405,6 @@ def run_screener(ticker_list, timeframe_label):
                         "MA Low": round(c_ma_l, decimals),
                         "EMA 200": round(c_ema200, decimals),
                         "Ichimoku Cloud": ichi_display,
-                        "_Ichi_Status": ichi_status,
-                        "_Ichi_Count": ichi_candles_ago,
                         "RSI (14)": last_rsi,
                         "MACD Signal": macd_cross_status,
                         "MACD Cross Ago": macd_cross_ago,
@@ -454,19 +450,27 @@ def style_ichimoku_and_monday(df):
     """
     styles = pd.DataFrame("", index=df.index, columns=df.columns)
 
-    if "Ichimoku Cloud" in df.columns and "_Ichi_Status" in df.columns and "_Ichi_Count" in df.columns:
+    if "Ichimoku Cloud" in df.columns:
         for idx in df.index:
-            status = df.loc[idx, "_Ichi_Status"]
-            count = df.loc[idx, "_Ichi_Count"]
-
-            if status == "Above" and count is not None and not pd.isna(count) and count < 3:
-                styles.loc[idx, "Ichimoku Cloud"] = (
-                    "background-color: #1b382b; color: #4eff9e; font-weight: bold;"
-                )
-            elif status == "Below" and count is not None and not pd.isna(count) and count < 3:
-                styles.loc[idx, "Ichimoku Cloud"] = (
-                    "background-color: #3d1c1d; color: #ff6b6b; font-weight: bold;"
-                )
+            cell = str(df.loc[idx, "Ichimoku Cloud"])
+            if cell.startswith("Above (") and cell.endswith(")"):
+                try:
+                    count = int(cell.split("(", 1)[1].rstrip(")"))
+                    if count < 3:
+                        styles.loc[idx, "Ichimoku Cloud"] = (
+                            "background-color: #1b382b; color: #4eff9e; font-weight: bold;"
+                        )
+                except ValueError:
+                    pass
+            elif cell.startswith("Below (") and cell.endswith(")"):
+                try:
+                    count = int(cell.split("(", 1)[1].rstrip(")"))
+                    if count < 3:
+                        styles.loc[idx, "Ichimoku Cloud"] = (
+                            "background-color: #3d1c1d; color: #ff6b6b; font-weight: bold;"
+                        )
+                except ValueError:
+                    pass
 
     if "Last Price" in df.columns and "Monday High" in df.columns:
         m_high = pd.to_numeric(df["Monday High"], errors="coerce")
@@ -555,86 +559,4 @@ with st.spinner(f"Screening {len(tickers)} symbols on {selected_tf} timeframe...
 time_unit = TIMEFRAME_CONFIG[selected_tf]["unit"]
 
 if not df_results.empty:
-    priority_map = {"Bull": 0, "Bear": 1, "Touch Bull": 2, "Touch Bear": 3}
-    df_results["Priority"] = df_results["Status"].map(priority_map)
-    df_results = df_results.sort_values(
-        ["Priority", "Candles Ago"]
-    ).drop(columns="Priority")
-
-    oversold_count = len(df_results[df_results["RSI (14)"] <= rsi_oversold])
-    overbought_count = len(df_results[df_results["RSI (14)"] >= rsi_overbought])
-
-    col1, col2, col3, col4, col5 = st.columns(5)
-    col1.metric("Total Signals", len(df_results))
-    col2.metric("Bull Breakouts", len(df_results[df_results["Status"] == "Bull"]))
-    col3.metric("Bear Breakouts", len(df_results[df_results["Status"] == "Bear"]))
-    col4.metric(f"Oversold (≤ {rsi_oversold})", oversold_count)
-    col5.metric(f"Overbought (≥ {rsi_overbought})", overbought_count)
-
-    st.markdown("---")
-
-    # Split output into Active (<= 3 candles ago) vs Earlier (> 3 candles ago)
-    df_recent = df_results[df_results["Candles Ago"] <= 3]
-    df_older = df_results[df_results["Candles Ago"] > 3]
-
-    # Dynamically determine formatting string per column based on price thresholds across the whole result set
-    is_penny = (df_results["Last Price"] < 1.0).any() if "Last Price" in df_results.columns else False
-    price_format = "$%.4f" if is_penny else "$%.2f"
-
-    display_columns = [
-        "Ticker",
-        "Status",
-        "Candles Ago",
-        "Last Price",
-        "MA High",
-        "MA Low",
-        "EMA 200",
-        "Ichimoku Cloud",
-        "RSI (14)",
-        "MACD Signal",
-        "MACD Cross Ago",
-        "MAC 21 High",
-        "MAC 21 Low",
-        "MAC 21 Cross",
-        "MAC 21 Cross Ago",
-        "Monday High",
-        "Monday Low",
-    ]
-
-    column_formatting = {
-        "Ticker": st.column_config.TextColumn("Ticker"),
-        "Status": st.column_config.TextColumn("Signal Type"),
-        "Candles Ago": st.column_config.NumberColumn(f"Candles Ago ({time_unit})"),
-        "Last Price": st.column_config.NumberColumn("Last Price", format=price_format),
-        "MA High": st.column_config.NumberColumn("MA High", format=price_format),
-        "MA Low": st.column_config.NumberColumn("MA Low", format=price_format),
-        "EMA 200": st.column_config.NumberColumn("EMA 200", format=price_format),
-        "Ichimoku Cloud": st.column_config.TextColumn("Ichimoku Cloud"),
-        "RSI (14)": st.column_config.NumberColumn("RSI (14)", format="%.2f"),
-        "MACD Signal": st.column_config.TextColumn("MACD Cross"),
-        "MACD Cross Ago": st.column_config.NumberColumn(f"MACD Ago ({time_unit})"),
-        "MAC 21 High": st.column_config.NumberColumn("MAC 21 High", format=price_format),
-        "MAC 21 Low": st.column_config.NumberColumn("MAC 21 Low", format=price_format),
-        "MAC 21 Cross": st.column_config.TextColumn("MAC 21 Cross"),
-        "MAC 21 Cross Ago": st.column_config.NumberColumn(f"MAC 21 Ago ({time_unit})"),
-        "Monday High": st.column_config.NumberColumn("Monday High", format=price_format),
-        "Monday Low": st.column_config.NumberColumn("Monday Low", format=price_format),
-    }
-
-    st.subheader(f"🔥 Active Signals (Last 3 {time_unit})")
-    if not df_recent.empty:
-        styled_recent = apply_table_styles(df_recent, rsi_oversold, rsi_overbought)[display_columns]
-        st.dataframe(styled_recent, use_container_width=True, hide_index=True, column_config=column_formatting)
-    else:
-        st.info(f"No active signals detected in the last 3 {time_unit.lower()}.")
-
-    st.markdown("---")
-
-    st.subheader(f"📋 Earlier Signals (> 3 {time_unit})")
-    if not df_older.empty:
-        styled_older = apply_table_styles(df_older, rsi_oversold, rsi_overbought)[display_columns]
-        st.dataframe(styled_older, use_container_width=True, hide_index=True, column_config=column_formatting)
-    else:
-        st.caption("No older signals present in current dataset.")
-else:
-    st.info(f"No signals detected across {len(tickers)} symbols on the {selected_tf} timeframe.")
+    priority_map = {"Bull": 0,
