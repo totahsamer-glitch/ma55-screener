@@ -19,6 +19,12 @@ MAC_21_PERIOD = 21
 EMA_200_PERIOD = 200
 MAX_CANDLES_AGO = 10  # Look back up to 10 candles for breakout signals
 
+# Ichimoku Cloud Constants (Lead Span A & Lead Span B)
+ICHIMOKU_TENKAN = 9
+ICHIMOKU_KIJUN = 26
+ICHIMOKU_SENKOU_B = 52
+ICHIMOKU_DISPLACEMENT = 26
+
 # Mapping display timeframes to yfinance interval & period parameters
 TIMEFRAME_CONFIG = {
     "1 Day": {"interval": "1d", "period": "1y", "unit": "Days"},
@@ -66,6 +72,81 @@ def calculate_macd(series, fast=12, slow=26, signal=9):
     signal_line = macd_line.ewm(span=signal, adjust=False).mean()
     hist = macd_line - signal_line
     return macd_line, signal_line, hist
+
+
+def calculate_ichimoku_cloud(df):
+    """Calculates Ichimoku Lead Span A (Senkou A) and Lead Span B (Senkou B)."""
+    tenkan_sen = (
+        df["High"].rolling(window=ICHIMOKU_TENKAN).max()
+        + df["Low"].rolling(window=ICHIMOKU_TENKAN).min()
+    ) / 2
+    kijun_sen = (
+        df["High"].rolling(window=ICHIMOKU_KIJUN).max()
+        + df["Low"].rolling(window=ICHIMOKU_KIJUN).min()
+    ) / 2
+
+    span_a = ((tenkan_sen + kijun_sen) / 2).shift(ICHIMOKU_DISPLACEMENT)
+    span_b = (
+        (
+            df["High"].rolling(window=ICHIMOKU_SENKOU_B).max()
+            + df["Low"].rolling(window=ICHIMOKU_SENKOU_B).min()
+        )
+        / 2
+    ).shift(ICHIMOKU_DISPLACEMENT)
+
+    return span_a, span_b
+
+
+def calculate_ichimoku_status_and_count(df):
+    """
+    Evaluates the latest candle's close against Ichimoku Cloud (Span A & Span B):
+    - Inside cloud -> status "In Cloud", count 0, display "0"
+    - Above cloud -> status "Above", count candles since most recent break above cloud top
+    - Below cloud -> status "Below", count candles since most recent break below cloud bottom
+    """
+    close = df["Close"]
+    span_a = df["Span_A"]
+    span_b = df["Span_B"]
+
+    cloud_top = pd.concat([span_a, span_b], axis=1).max(axis=1)
+    cloud_bottom = pd.concat([span_a, span_b], axis=1).min(axis=1)
+
+    last_idx = len(df) - 1
+    last_close = close.iloc[last_idx]
+    last_top = cloud_top.iloc[last_idx]
+    last_bottom = cloud_bottom.iloc[last_idx]
+
+    if pd.isna(last_close) or pd.isna(last_top) or pd.isna(last_bottom):
+        return "None", None, "N/A"
+
+    # Inside the cloud -> print 0
+    if last_bottom <= last_close <= last_top:
+        return "In Cloud", 0, "0"
+
+    # Above the cloud -> print above and count candles since last break
+    if last_close > last_top:
+        bull_breaks = (
+            (close.shift(1) <= cloud_top.shift(1))
+            & (close > cloud_top)
+            & cloud_top.shift(1).notna()
+        )
+        break_indices = np.where(bull_breaks)[0]
+        if len(break_indices) == 0:
+            return "Above", None, "Above"
+        candles_since = int(last_idx - break_indices[-1])
+        return "Above", candles_since, f"Above ({candles_since})"
+
+    # Below the cloud -> count candles since breakout
+    bear_breaks = (
+        (close.shift(1) >= cloud_bottom.shift(1))
+        & (close < cloud_bottom)
+        & cloud_bottom.shift(1).notna()
+    )
+    break_indices = np.where(bear_breaks)[0]
+    if len(break_indices) == 0:
+        return "Below", None, "Below"
+    candles_since = int(last_idx - break_indices[-1])
+    return "Below", candles_since, f"Below ({candles_since})"
 
 
 def find_latest_cross(fast_series, slow_series):
@@ -195,7 +276,13 @@ def run_screener(ticker_list, timeframe_label):
                 df = resample_4h(df)
 
             min_required = (
-                max(MA_PERIOD, MAC_21_PERIOD, EMA_200_PERIOD, 26 + 9)
+                max(
+                    MA_PERIOD,
+                    MAC_21_PERIOD,
+                    EMA_200_PERIOD,
+                    26 + 9,
+                    ICHIMOKU_SENKOU_B + ICHIMOKU_DISPLACEMENT,
+                )
                 + MAX_CANDLES_AGO
                 + 2
             )
@@ -231,6 +318,12 @@ def run_screener(ticker_list, timeframe_label):
             df["MAC21_Low"] = df["Low"].rolling(window=MAC_21_PERIOD).mean()
             df["EMA200"] = (
                 df["Close"].ewm(span=EMA_200_PERIOD, adjust=False).mean()
+            )
+
+            # Ichimoku Cloud (Lead Span A & Lead Span B)
+            df["Span_A"], df["Span_B"] = calculate_ichimoku_cloud(df)
+            ichi_status, ichi_candles_ago, ichi_display = (
+                calculate_ichimoku_status_and_count(df)
             )
 
             # MACD (12, 26, 9)
@@ -313,6 +406,9 @@ def run_screener(ticker_list, timeframe_label):
                         "MA High": round(c_ma_h, decimals),
                         "MA Low": round(c_ma_l, decimals),
                         "EMA 200": round(c_ema200, decimals),
+                        "Ichimoku Cloud": ichi_display,
+                        "_Ichi_Status": ichi_status,
+                        "_Ichi_Count": ichi_candles_ago,
                         "RSI (14)": last_rsi,
                         "MACD Signal": macd_cross_status,
                         "MACD Cross Ago": macd_cross_ago,
@@ -350,21 +446,43 @@ def style_rsi(val, oversold, overbought):
     return ""
 
 
-def style_monday_hl(df):
-    """Highlights Monday High green on a bullish breakout, and Monday Low red on a bearish breakout."""
+def style_ichimoku_and_monday(df):
+    """
+    - Highlights Ichimoku Cloud green when Above cloud and candles since break < 3.
+    - Highlights Ichimoku Cloud red when Below cloud and candles since breakout < 3.
+    - Highlights Monday High green on bullish breakout, Monday Low red on bearish breakout.
+    """
     styles = pd.DataFrame("", index=df.index, columns=df.columns)
+
+    if "Ichimoku Cloud" in df.columns and "_Ichi_Status" in df.columns and "_Ichi_Count" in df.columns:
+        for idx in df.index:
+            status = df.loc[idx, "_Ichi_Status"]
+            count = df.loc[idx, "_Ichi_Count"]
+
+            if status == "Above" and count is not None and not pd.isna(count) and count < 3:
+                styles.loc[idx, "Ichimoku Cloud"] = (
+                    "background-color: #1b382b; color: #4eff9e; font-weight: bold;"
+                )
+            elif status == "Below" and count is not None and not pd.isna(count) and count < 3:
+                styles.loc[idx, "Ichimoku Cloud"] = (
+                    "background-color: #3d1c1d; color: #ff6b6b; font-weight: bold;"
+                )
 
     if "Last Price" in df.columns and "Monday High" in df.columns:
         m_high = pd.to_numeric(df["Monday High"], errors="coerce")
         last_price = pd.to_numeric(df["Last Price"], errors="coerce")
         bull_breakout = m_high.notna() & (last_price > m_high)
-        styles.loc[bull_breakout, "Monday High"] = "background-color: #1b382b; color: #4eff9e; font-weight: bold;"
+        styles.loc[bull_breakout, "Monday High"] = (
+            "background-color: #1b382b; color: #4eff9e; font-weight: bold;"
+        )
 
     if "Last Price" in df.columns and "Monday Low" in df.columns:
         m_low = pd.to_numeric(df["Monday Low"], errors="coerce")
         last_price = pd.to_numeric(df["Last Price"], errors="coerce")
         bear_breakout = m_low.notna() & (last_price < m_low)
-        styles.loc[bear_breakout, "Monday Low"] = "background-color: #3d1c1d; color: #ff6b6b; font-weight: bold;"
+        styles.loc[bear_breakout, "Monday Low"] = (
+            "background-color: #3d1c1d; color: #ff6b6b; font-weight: bold;"
+        )
 
     return styles
 
@@ -378,7 +496,7 @@ def apply_table_styles(df, oversold_val, overbought_val):
             oversold=oversold_val,
             overbought=overbought_val,
         )
-        .apply(style_monday_hl, axis=None)
+        .apply(style_ichimoku_and_monday, axis=None)
     )
 
 
@@ -386,7 +504,7 @@ def apply_table_styles(df, oversold_val, overbought_val):
 
 st.title("📊 US shares Screener")
 st.caption(
-    "Dynamic automated market screening for EMA 200-filtered trading signals, MACD crossovers, MAC 21 breakouts, and Monday H/L Breakouts."
+    "Dynamic automated market screening for EMA 200-filtered trading signals, MACD crossovers, MAC 21 breakouts, Ichimoku Cloud breaks, and Monday H/L Breakouts."
 )
 
 tickers = load_tickers(TICKER_FILE)
@@ -405,6 +523,7 @@ with st.sidebar:
     st.write(f"📈 MA Channel: **{MA_PERIOD} Period ({selected_tf})**")
     st.write(f"🧭 Trend Filter: **EMA {EMA_200_PERIOD} ({selected_tf})**")
     st.write(f"📊 MAC Trend: **{MAC_21_PERIOD} Period ({selected_tf})**")
+    st.write(f"☁️ Ichimoku Cloud: **Span A/B ({ICHIMOKU_TENKAN}/{ICHIMOKU_KIJUN}/{ICHIMOKU_SENKOU_B})**")
 
     st.markdown("---")
     st.subheader("RSI Thresholds")
@@ -462,6 +581,26 @@ if not df_results.empty:
     is_penny = (df_results["Last Price"] < 1.0).any() if "Last Price" in df_results.columns else False
     price_format = "$%.4f" if is_penny else "$%.2f"
 
+    display_columns = [
+        "Ticker",
+        "Status",
+        "Candles Ago",
+        "Last Price",
+        "MA High",
+        "MA Low",
+        "EMA 200",
+        "Ichimoku Cloud",
+        "RSI (14)",
+        "MACD Signal",
+        "MACD Cross Ago",
+        "MAC 21 High",
+        "MAC 21 Low",
+        "MAC 21 Cross",
+        "MAC 21 Cross Ago",
+        "Monday High",
+        "Monday Low",
+    ]
+
     column_formatting = {
         "Ticker": st.column_config.TextColumn("Ticker"),
         "Status": st.column_config.TextColumn("Signal Type"),
@@ -470,6 +609,7 @@ if not df_results.empty:
         "MA High": st.column_config.NumberColumn("MA High", format=price_format),
         "MA Low": st.column_config.NumberColumn("MA Low", format=price_format),
         "EMA 200": st.column_config.NumberColumn("EMA 200", format=price_format),
+        "Ichimoku Cloud": st.column_config.TextColumn("Ichimoku Cloud"),
         "RSI (14)": st.column_config.NumberColumn("RSI (14)", format="%.2f"),
         "MACD Signal": st.column_config.TextColumn("MACD Cross"),
         "MACD Cross Ago": st.column_config.NumberColumn(f"MACD Ago ({time_unit})"),
@@ -483,7 +623,7 @@ if not df_results.empty:
 
     st.subheader(f"🔥 Active Signals (Last 3 {time_unit})")
     if not df_recent.empty:
-        styled_recent = apply_table_styles(df_recent, rsi_oversold, rsi_overbought)
+        styled_recent = apply_table_styles(df_recent, rsi_oversold, rsi_overbought)[display_columns]
         st.dataframe(styled_recent, use_container_width=True, hide_index=True, column_config=column_formatting)
     else:
         st.info(f"No active signals detected in the last 3 {time_unit.lower()}.")
@@ -492,7 +632,7 @@ if not df_results.empty:
 
     st.subheader(f"📋 Earlier Signals (> 3 {time_unit})")
     if not df_older.empty:
-        styled_older = apply_table_styles(df_older, rsi_oversold, rsi_overbought)
+        styled_older = apply_table_styles(df_older, rsi_oversold, rsi_overbought)[display_columns]
         st.dataframe(styled_older, use_container_width=True, hide_index=True, column_config=column_formatting)
     else:
         st.caption("No older signals present in current dataset.")
